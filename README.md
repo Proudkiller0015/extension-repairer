@@ -36,7 +36,7 @@ Open them with **`/er`** in a chat room, or **Preferences > Extensions > ER - Ex
 
 Every extension and every fix has a switch: **Auto** (the default), **On** or **Off**. On Auto, ER decides: a fix runs only when the game needs it. Each extension's fixes are tested with one version of that extension (Echo 1.136.5, ULTRAbc 6.4, WCE 6.3.20, BCX 1.1.23, LSCG 0.9.16). When that extension updates, ER pauses its fixes by itself, because the author may have fixed it, until ER is tested again. Next to each switch ER says what it thinks: running and why, not needed, paused (and why), or off. Use **On** to keep a paused fix running, or **Off** to stop one. Most switches act at once; fixes that start with the game need a reload.
 
-## What it treats (R134)
+## What it treats (R134 and R135)
 
 | Fix | Why it broke | Add-ons it helps |
 |---|---|---|
@@ -61,6 +61,8 @@ Every extension and every fix has a switch: **Auto** (the default), **On** or **
 | Items whose options set colours kept resending (kicked for rate limit) | R134's `DefaultColor` property has no comparison of its own, so two colour lists never match even when every colour does. An item whose options give each layer a default colour (all of Oculus Nihili's weapons) counted as changed on every load; the outfit was resent until the server disconnected the player (`ErrorRateLimited`), and kneeling or removing items was lost on the way. ER compares the lists colour by colour | Oculus Nihili, any add-on item whose options set `DefaultColor` |
 | Add-on minigames crashed when they ended | R134 calls a minigame's return as a function; add-ons still give the name of one (LSCG's sleepy drink and brainwash games), so the player was stuck when the game ended. ER turns the name into the function, as R133 did | LSCG, any add-on with its own minigame |
 | Cut-outs made by add-on masks did not show | R134 draws an item before its mask picture has loaded and redraws the character when the picture arrives, but it finds the character from the picture's `Assets/` path. Masks an add-on builds itself are `blob:` pictures without one, so the cut never appeared (Echo's 油光全身袜 detached sleeves and cut-outs). ER watches a mask that is still loading and redraws once it arrives | Echo, any add-on that draws masks it generates itself |
+| Layering settings saved under an item's name were dropped | The game keeps a nameless layer's position, size, rotation and priority under an empty name, and drops settings saved under the item's name (e.g. `Sword`; MBS still names them that way). ER hands the game's check a copy under the name it accepts, and never replaces a setting already there | MBS, items with Layering settings saved under the item's name |
+| WCE's animation engine was not told about a removed expression (R135 and its test builds) | R135 moved the check for invalid expressions, so WCE's edit for it no longer applies. ER tells the engine itself, only for your own face | WCE (animation engine) |
 | `PreferenceArousalIsActive()` | Now needs a character; old calls crashed | WCE |
 | `ExtendedItemDrawHeader(X, Y, Item)` and the `DialogFocusItem` defaults | Argument order changed | Older item add-ons |
 | `CommonDebounce(func)` / `CommonThrottle(func)` | Now `(interval, func)` | Older add-ons |
@@ -83,7 +85,7 @@ ER is a stopgap. Please update your add-on for the new game version anyway. The 
 
 ## Testing
 
-`npm install`, then `node test.js` (set `CHROME` to your Chrome path if it is not the Windows default) loads live R134 in headless Chrome and checks that every fix applies and works. `tools/` has the scripts used to find the breakages: `diff-globals.js` compares two game builds, `scan.js` searches every FUSAM add-on for removed names, and `survey.js` loads each add-on as a fake logged-in player and records its errors.
+`npm install`, then `node test.js` (set `CHROME` to your Chrome path if it is not the Windows default) loads live R134 and the public dev build in headless Chrome and checks that every fix applies and works. `tools/` has the scripts used to find the breakages: `diff-globals.js` compares two game builds, `scan.js` searches every FUSAM add-on for removed names, and `survey.js` loads each add-on as a fake logged-in player and records its errors.
 
 ## License
 

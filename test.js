@@ -5,6 +5,8 @@ const puppeteer = require(process.env.PUPPETEER || 'puppeteer-core');
 
 const BUILDS = {
 	live: 'https://www.bondageprojects.elementfx.com/R134/BondageClub/',
+	// The game's public dev build (R135Alpha1 on 30 Nov 2026).
+	dev: 'https://bondageprojects.elementfx.com/dev/',
 };
 const MODSDK = 'https://cdn.jsdelivr.net/npm/bondage-club-mod-sdk@1.2.0/dist/bcmodsdk.js';
 let failed = 0;
@@ -45,6 +47,48 @@ const roundTrip = () => {
 	return out;
 };
 
+/** Layering settings saved under the item's name, next to the cases ER has to leave alone. */
+const layerNames = () => {
+	const asset = AssetGet('Female3DCG', 'ItemHandheld', 'Sword');
+	const run = (properties) => {
+		const before = JSON.stringify(properties);
+		const res = ItemPropertiesValidate(properties, asset, { C: Player });
+		return { status: res.status, value: res.value, untouched: JSON.stringify(properties) === before };
+	};
+	return {
+		old: run({ LayerScaleY: { Sword: 1.5 }, LayerRotation: { Sword: 20 }, LayerTranslationX: { Sword: 12 }, OverridePriority: { Sword: 40 } }),
+		newer: run({ LayerScaleY: { Sword: 1.5, '': 2 } }),
+		wrong: run({ LayerScaleY: { NotALayer: 1.5 } }),
+	};
+};
+const layerNamesOk = (r) =>
+	r.old.status === 'ok' && r.old.untouched && r.old.value.LayerScaleY[''] === 1.5 && r.old.value.LayerRotation[''] === 20 &&
+	r.old.value.LayerTranslationX[''] === 12 && r.old.value.OverridePriority[''] === 40 &&
+	r.newer.value.LayerScaleY[''] === 2 && r.wrong.status !== 'ok';
+
+/** Whether WCE's animation engine (a stand-in) hears about an expression the game removes from the player's face. */
+const removedExpression = () => {
+	const told = [];
+	const [real, engine, isPlayer] = [window.CharacterSetFacialExpression, window.bceAnimationEngineEnabled, Player.IsPlayer];
+	window.CharacterSetFacialExpression = (C, group, expression) => told.push([group, expression]);
+	// Before login the game's Player is only a placeholder, and not "the player" yet.
+	const run = (expression, on, mine = true) => {
+		told.length = 0;
+		Player.IsPlayer = () => mine;
+		window.bceAnimationEngineEnabled = () => on;
+		const item = InventoryGet(Player, 'Eyebrows');
+		item.Property = { Expression: expression };
+		ValidationSanitizeProperties(Player, item);
+		return told.map((t) => t.join(':')).join();
+	};
+	CharacterAppearanceSetDefault(Player);
+	const out = { invalid: run('NotAnExpression', true), valid: run('Raised', true), off: run('NotAnExpression', false), someoneElse: run('NotAnExpression', true, false) };
+	Player.IsPlayer = isPlayer;
+	window.CharacterSetFacialExpression = real;
+	window.bceAnimationEngineEnabled = engine;
+	return out;
+};
+
 (async () => {
 	const browser = await puppeteer.launch({ executablePath: process.env.CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe', headless: 'new' });
 	try {
@@ -58,6 +102,9 @@ const roundTrip = () => {
 			for (const id of ['stacking-init', 'default-color-compare', 'portal-code']) check(`${id} not needed (the game fixed it)`, chart[id] === 'healthy', chart[id]);
 			// The game shipped these in R134 Beta 2, so ER's copies stand down.
 			for (const id of ['chat-width', 'modular-options']) check(`${id} is gone from ER (the game has it)`, !(id in chart), chart[id]);
+			check('wce-expression stays off on R134 (it is for R135)', chart['wce-expression'] === 'healthy', chart['wce-expression']);
+			const layers = await page.evaluate(layerNames);
+			check("Layering settings under an item's name are kept; newer ones win, wrong names are refused", layerNamesOk(layers), layers);
 			const space = await page.evaluate(() => {
 				ChatRoomData = { Space: 'M', Game: 'LARP' };
 				const inRoom = [ChatRoomSpace, ChatRoomGame];
@@ -428,6 +475,25 @@ const roundTrip = () => {
 			check('/er is registered',await page.waitForFunction(() => Commands.some((c) => c.Tag === 'er'), { timeout: 5000 }).then(() => true, () => false), false);
 			check('no page errors', errors.length === 0, errors);
 			await page.close();
+		}
+		// The dev build. It can go away or move on to another release: then this part is skipped, and says so.
+		const devUp = await fetch(BUILDS.dev).then((r) => r.ok, () => false);
+		if (!devUp) {
+			console.log(`SKIP dev build: ${BUILDS.dev} is not there`);
+		} else {
+			const { page, errors } = await open(browser, BUILDS.dev);
+			const version = await page.evaluate(() => GameVersion);
+			const chart = await page.evaluate(() => Object.fromEntries(ER.chart().map((c) => [c.id, c.status])));
+			check(`dev (${version}): every fix runs without failing`, Object.values(chart).every((x) => x !== 'failed'), chart);
+			const layers = await page.evaluate(layerNames);
+			check(`dev (${version}): Layering settings under an item's name are kept`, layerNamesOk(layers), layers);
+			if (Number(/^R(\d+)/.exec(version)?.[1]) >= 135) {
+				const told = await page.evaluate(removedExpression);
+				check(`dev (${version}): WCE's engine hears about a removed expression, only on the player's own face`, told.invalid === 'Eyebrows:' && told.valid === '' && told.off === '' && told.someoneElse === '', told);
+			}
+			const title = await page.evaluate(() => { ER.open(); return document.querySelector('#er-panel .er-sub')?.textContent; });
+			check(`dev (${version}): the panel names the build`, title.includes(version) && title.includes('(test build)') === /^R\d+(Alpha|Beta)/i.test(version), title);
+			check(`dev (${version}): no page errors`, errors.length === 0, errors);
 		}
 	} finally {
 		await browser.close();

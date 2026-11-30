@@ -13,7 +13,7 @@
 	"use strict";
 
 	/** ER's version; the loader always fetches the newest copy, so this is what players run. */
-	const VERSION = "1.21.0";
+	const VERSION = "1.22.0";
 	/** Where the source lives. */
 	const REPO = "https://github.com/Proudkiller0015/extension-repairer";
 
@@ -247,6 +247,12 @@
 	 * @returns {number}
 	 */
 	const release = () => Number((/^R(\d+)/.exec(String(game(() => GameVersion))) || [])[1]) || 0;
+
+	/**
+	 * Whether the game says it is a test build (R135Alpha1, R136Beta2), read from its own version. Never from the
+	 * address: test builds move, and a released version can sit at any address.
+	 */
+	const testBuild = () => /^R\d+(Alpha|Beta)/i.test(String(game(() => GameVersion)));
 
 	/** ModSDK handle, made once the SDK is there. @type {any} */
 	let sdk = null;
@@ -613,6 +619,81 @@
 					});
 				}
 				return "add-on settings are saved and loaded, like R133";
+			},
+		);
+
+		treat(
+			{
+				id: "layer-names",
+				selfCheck: true,
+				ext: "game",
+				title: "Layering settings saved under an item's name were dropped",
+				why: "The game keeps the Layering settings of a layer with no name under an empty name. Settings saved under the item's own name instead (e.g. Sword, MedicalInjector; MBS still names them that way) fail the game's check, so it drops their position, size, rotation or priority. ER hands that check a copy under the name it accepts, and never replaces a setting already saved there.",
+				patients: ["MBS", "items with Layering settings saved under the item's name"],
+			},
+			() => {
+				if (release() < 134 || typeof w.ItemPropertiesValidate !== "function") return false;
+				const NAMED = ["OverridePriority", "LayerTranslationX", "LayerTranslationY", "LayerScaleX", "LayerScaleY", "LayerRotation"];
+				/** Whether the game's own check keeps a value under this layer name. @param {string} prop @param {string} name @param {any} value @param {any} asset */
+				const keeps = (prop, name, value, asset) => {
+					const res = game(() => PropertyData[prop].validate({ [name]: value }, { asset }, undefined));
+					return !!res && !!res.value && Object.prototype.hasOwnProperty.call(res.value, name);
+				};
+				/** The properties with those settings under the empty name, or null when nothing needs doing. @param {any} properties @param {any} asset */
+				const renamed = (properties, asset) => {
+					if (!properties || typeof properties !== "object" || !asset || !Array.isArray(asset.Layer)) return null;
+					const name = asset.Name;
+					let out = null;
+					for (const prop of NAMED) {
+						const value = properties[prop];
+						if (!value || typeof value !== "object" || Array.isArray(value) || !Object.prototype.hasOwnProperty.call(value, name)) continue;
+						// Only when it is clear which layer is meant: one layer with no name, and none with the item's name.
+						const unnamed = asset.Layer.filter((/** @type {any} */ l) => l.Name == null).length;
+						if (unnamed !== 1 || asset.Layer.some((/** @type {any} */ l) => l.Name === name)) return null;
+						const { [name]: old, ...rest } = value;
+						// The game decides: it has to refuse the item's name and take the empty one.
+						if (keeps(prop, name, old, asset) || !keeps(prop, "", old, asset)) continue;
+						out ??= { ...properties };
+						out[prop] = rest[""] === undefined ? { ...rest, "": old } : rest;
+					}
+					return out;
+				};
+				// Before saved-settings (1000), so both work on the same copy.
+				hook("ItemPropertiesValidate", 1001, (args, next) => {
+					const fixed = renamed(args[0], args[1]);
+					return next(fixed ? [fixed, ...args.slice(1)] : args);
+				});
+				return "settings under the item's name reach its unnamed layer";
+			},
+		);
+
+		treat(
+			{
+				id: "wce-expression",
+				ext: "WCE",
+				title: "WCE's animation engine was not told about a removed expression (R135)",
+				why: "WCE edits ValidationSanitizeProperties so its animation engine lets go of an expression the game removes as invalid, or it could keep putting it back. R135 moved that check into its property rules, so WCE's edit no longer applies. ER tells the engine instead.",
+				patients: ["WCE (animation engine)"],
+			},
+			() => {
+				const check = w.ValidationSanitizeProperties;
+				// The version and the code both have to match. Another add-on's wrapper hides the code; then the version decides.
+				if (release() < 135 || typeof check !== "function" || String(check).includes("delete property.Expression;")) return false;
+				hook("ValidationSanitizeProperties", 1000, (args, next) => {
+					const [C, item] = args;
+					const before = item?.Property?.Expression;
+					const res = next(args);
+					try {
+						const group = item?.Asset?.Group?.Name;
+						if (before && group && item.Property?.Expression == null && C?.IsPlayer?.() && w.bceAnimationEngineEnabled?.()) {
+							w.CharacterSetFacialExpression(C, group, null);
+						}
+					} catch (e) {
+						console.warn("[ER] wce-expression:", e);
+					}
+					return res;
+				});
+				return "WCE's animation engine lets go of removed expressions on R135";
 			},
 		);
 
@@ -1657,7 +1738,7 @@
 		panel.setAttribute("aria-label", "ER - Extension Repairer");
 		const head = el("div", "er-head");
 		const titles = el("div");
-		titles.append(el("div", "er-title", `ER - Extension Repairer ${VERSION}`), el("div", "er-sub", `Emergency room for add-ons · game ${game(() => GameVersion) ?? "?"}`));
+		titles.append(el("div", "er-title", `ER - Extension Repairer ${VERSION}`), el("div", "er-sub", `Emergency room for add-ons · game ${game(() => GameVersion) ?? "?"}${testBuild() ? " (test build)" : ""}`));
 		const close = /** @type {HTMLButtonElement} */ (el("button", "er-close", "✕"));
 		close.type = "button";
 		close.setAttribute("aria-label", "Close");
