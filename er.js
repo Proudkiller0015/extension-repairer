@@ -13,7 +13,7 @@
 	"use strict";
 
 	/** ER's version; the loader always fetches the newest copy, so this is what players run. */
-	const VERSION = "1.22.0";
+	const VERSION = "1.23.0";
 	/** Where the source lives. */
 	const REPO = "https://github.com/Proudkiller0015/extension-repairer";
 
@@ -203,6 +203,8 @@
 
 	/** Names ER has put back, for the chart. @type {string[]} */
 	const standIns = [];
+	/** Inside ER's ActivityEffectFlat stand-in (activity-effect-flat), so the routing hook lets the call through. */
+	let erInFlat = 0;
 
 	/**
 	 * Adds several stand-ins and reports how many were needed.
@@ -300,6 +302,29 @@
 					},
 				});
 			},
+		);
+
+		treat(
+			{
+				id: "activity-effect-flat",
+				ext: "game",
+				title: "ActivityEffectFlat (R135)",
+				why: "R135 folded ActivityEffectFlat into ActivityEffect (a number instead of an activity is now a flat amount). Add-ons that hook it failed to start; BCTweaks stopped loading with an error screen. ER puts it back and sends the game's flat-amount calls through it, so their hooks still see them.",
+				patients: ["BCTweaks (split orgasm arousal)"],
+			},
+			() => standIns_({
+				ActivityEffectFlat: {
+					value: function (/** @type {any[]} */ ...args) {
+						erInFlat++;
+						try {
+							return w.ActivityEffect(args[0], args[1], Number(args[2]) || 0, args[3], args[4], args[5]);
+						} finally {
+							erInFlat--;
+						}
+					},
+					writable: true,
+				},
+			}),
 		);
 
 		treat(
@@ -664,6 +689,43 @@
 					return next(fixed ? [fixed, ...args.slice(1)] : args);
 				});
 				return "settings under the item's name reach its unnamed layer";
+			},
+		);
+
+		treat(
+			{
+				id: "activity-effect-flat-route",
+				ext: "game",
+				title: "Flat arousal amounts reach ActivityEffectFlat hooks (R135)",
+				why: "With ActivityEffectFlat put back, the game itself never calls it any more on R135: it passes flat amounts (vibrators, stimulation events) straight to ActivityEffect. ER sends those calls through ActivityEffectFlat first, so an add-on hooked there (BCTweaks) still sees them, then on to the game's ActivityEffect.",
+				patients: ["BCTweaks (split orgasm arousal)"],
+			},
+			() => {
+				if (!standIns.includes("ActivityEffectFlat") || typeof w.ActivityEffect !== "function") return false;
+				// Outermost, so no other add-on's ActivityEffect hook runs twice.
+				hook("ActivityEffect", 1000000, (args, next) => (typeof args[2] === "number" && !erInFlat ? w.ActivityEffectFlat(...args) : next(args)));
+				return "flat arousal goes through ActivityEffectFlat";
+			},
+		);
+
+		treat(
+			{
+				id: "echo-wide-canvas",
+				selfCheck: true,
+				ext: "Echo",
+				title: "Characters drawn far to the right with Echo (R135)",
+				why: "Echo widens every character's picture to make room for wide clothes, then moves it back into place by editing DrawCharacter. R135 renamed a variable in that line (DrawCanvas is now destCanvas), so Echo's move-back no longer applies and everyone is drawn shifted right and too big. ER moves the picture back instead, only for pictures Echo widened; if Echo's own edit applies again, ER's stops matching and stands down.",
+				patients: ["Echo's Clothing Mod (every character's position)"],
+			},
+			() => {
+				const draw = w.DrawCharacter;
+				const LINE = "DrawImageEx(Canvas, destCanvas, X + XOffset * Zoom";
+				if (release() < 135 || !sdk || typeof draw !== "function" || !String(draw).includes(LINE)) return false;
+				const fix = currentFix;
+				// How far the picture has to move back: Echo's widened pictures are 1000 wide, 250 extra on each side.
+				w.__erEchoCanvasShift = (/** @type {any} */ canvas, /** @type {number} */ heightRatio) => (active(fix) && canvas && canvas.width >= 1000 ? 500 * heightRatio : 0);
+				sdk.patchFunction("DrawCharacter", { [LINE]: "DrawImageEx(Canvas, destCanvas, X + (XOffset - (globalThis.__erEchoCanvasShift?.(Canvas, HeightRatio) ?? 0)) * Zoom" });
+				return "characters widened by Echo are drawn in place on R135";
 			},
 		);
 
