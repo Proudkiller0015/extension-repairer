@@ -13,7 +13,7 @@
 	"use strict";
 
 	/** ER's version; the loader always fetches the newest copy, so this is what players run. */
-	const VERSION = "1.23.0";
+	const VERSION = "1.23.1";
 	/** Where the source lives. */
 	const REPO = "https://github.com/Proudkiller0015/extension-repairer";
 
@@ -726,6 +726,28 @@
 				w.__erEchoCanvasShift = (/** @type {any} */ canvas, /** @type {number} */ heightRatio) => (active(fix) && canvas && canvas.width >= 1000 ? 500 * heightRatio : 0);
 				sdk.patchFunction("DrawCharacter", { [LINE]: "DrawImageEx(Canvas, destCanvas, X + (XOffset - (globalThis.__erEchoCanvasShift?.(Canvas, HeightRatio) ?? 0)) * Zoom" });
 				return "characters widened by Echo are drawn in place on R135";
+			},
+		);
+
+		treat(
+			{
+				id: "activity-blocked-target",
+				ext: "game",
+				title: "Activity menu breaks on add-on activities that use an item (R135)",
+				why: "R135 lets an activity that needs an item (\"Needs-...\") say which of several stacked items it reaches with a new BlockedItemTarget field. The game's own activities all set it, but when it is missing the game falls back to a value it doesn't know and throws, so one add-on activity of that kind (LSCG's Tie Up, Slap, Splash Face...) breaks the activity list for the zone. ER gives such activities what R134 did: items in a blocked slot are skipped. If the game learns to handle a missing value, ER stands down.",
+				patients: ["LSCG (item activities)", "any add-on activity that needs an item"],
+			},
+			() => {
+				const resolve = w.ActivityResolveBlockedItemTarget;
+				if (release() < 135 || typeof resolve !== "function" || String(resolve).includes('case "strictBlock"')) return false;
+				const KNOWN = new Set(["all", "inner", "outer", "innerFuzzy", "outerFuzzy", "innerStrict", "outerStrict"]);
+				hook("ActivityResolveBlockedItemTarget", 1000, (args, next) => {
+					const [items, activity, C] = args;
+					if (KNOWN.has(activity?.BlockedItemTarget) || !Array.isArray(items)) return next(args);
+					// (R134: an item in a slot something else blocks isn't offered)
+					return items.filter((item) => !w.InventoryGroupIsBlocked?.(C, item?.Asset?.Group?.Name));
+				});
+				return "add-on activities without BlockedItemTarget work as on R134";
 			},
 		);
 
