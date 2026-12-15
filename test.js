@@ -5,7 +5,7 @@ const puppeteer = require(process.env.PUPPETEER || 'puppeteer-core');
 
 const BUILDS = {
 	live: 'https://www.bondageprojects.elementfx.com/R134/BondageClub/',
-	// The game's public dev build (R135Alpha1 on 30 Nov 2026).
+	// The game's public dev build (R135Alpha1 on 30 Nov 2026, R135Beta2 since 13 Dec 2026).
 	dev: 'https://bondageprojects.elementfx.com/dev/',
 };
 const MODSDK = 'https://cdn.jsdelivr.net/npm/bondage-club-mod-sdk@1.2.0/dist/bcmodsdk.js';
@@ -15,13 +15,15 @@ const check = (name, ok, got) => {
 	if (!ok) failed++;
 };
 
-async function open(browser, base) {
+async function open(browser, base, before) {
 	const page = await browser.newPage();
 	const errors = [];
 	page.on('pageerror', (e) => errors.push(String(e.message).split('\n')[0]));
 	await page.goto(base, { waitUntil: 'load', timeout: 120000 });
 	await page.waitForFunction(() => typeof Asset !== 'undefined' && Asset.length > 1000 && typeof Player !== 'undefined' && !!Player, { timeout: 120000 });
 	await page.evaluate(() => { window.ServerSend = () => {}; });
+	// Changes the game before ER starts (to play an older build of it).
+	if (before) await page.evaluate(before);
 	await page.addScriptTag({ url: MODSDK });
 	await page.addScriptTag({ path: path.join(__dirname, 'er.js') });
 	await page.waitForFunction(() => window.ER && window.ER.chart().length >= 11, { timeout: 15000 });
@@ -65,6 +67,22 @@ const layerNamesOk = (r) =>
 	r.old.status === 'ok' && r.old.untouched && r.old.value.LayerScaleY[''] === 1.5 && r.old.value.LayerRotation[''] === 20 &&
 	r.old.value.LayerTranslationX[''] === 12 && r.old.value.OverridePriority[''] === 40 &&
 	r.newer.value.LayerScaleY[''] === 2 && r.wrong.status !== 'ok';
+
+/** An add-on activity that needs an item and has no BlockedItemTarget (LSCG's Tie Up), offered a held item. */
+const itemActivity = () => {
+	CharacterAppearanceSetDefault(Player);
+	InventoryWear(Player, 'Crop', 'ItemHandheld');
+	const held = InventoryGet(Player, 'ItemHandheld');
+	const activity = { Name: 'ERTest_SlapWithItem', MaxProgress: 50, Prerequisite: ['Needs-SpankItem'], Target: ['ItemButt'] };
+	let out;
+	try {
+		out = ActivityResolveBlockedItemTarget([held], activity, Player).map((i) => i.Asset.Name).join();
+	} catch (e) {
+		out = 'throws: ' + e.message;
+	}
+	InventoryRemove(Player, 'ItemHandheld', false);
+	return { out, chart: ER.chart().find((c) => c.id === 'activity-blocked-target')?.status };
+};
 
 /** Whether WCE's animation engine (a stand-in) hears about an expression the game removes from the player's face. */
 const removedExpression = () => {
@@ -490,10 +508,26 @@ const removedExpression = () => {
 			if (Number(/^R(\d+)/.exec(version)?.[1]) >= 135) {
 				const told = await page.evaluate(removedExpression);
 				check(`dev (${version}): WCE's engine hears about a removed expression, only on the player's own face`, told.invalid === 'Eyebrows:' && told.valid === '' && told.off === '' && told.someoneElse === '', told);
+				// R135 Beta 2 handles an activity without BlockedItemTarget itself: ER leaves it to the game.
+				const own = await page.evaluate(itemActivity);
+				check(`dev (${version}): an add-on activity without BlockedItemTarget works, and ER leaves it to the game when the game handles it`, own.out === 'Crop' && own.chart === 'healthy', own);
 			}
 			const title = await page.evaluate(() => { ER.open(); return document.querySelector('#er-panel .er-sub')?.textContent; });
 			check(`dev (${version}): the panel names the build`, title.includes(version) && title.includes('(test build)') === /^R\d+(Alpha|Beta)/i.test(version), title);
 			check(`dev (${version}): no page errors`, errors.length === 0, errors);
+			await page.close();
+			// The same build played as R135 Beta 1, whose fallback for a missing BlockedItemTarget threw: ER steps in.
+			const beta1 = await open(browser, BUILDS.dev, () => {
+				const src = String(window.ActivityResolveBlockedItemTarget || '');
+				if (!src.includes('?? "outerStrict"')) return;
+				window.ActivityResolveBlockedItemTarget = (0, eval)('(' + src.replace('?? "outerStrict"', '?? "strictBlock"') + ')');
+				window.__erPlayedBeta1 = true;
+			});
+			if (await beta1.page.evaluate(() => !!window.__erPlayedBeta1)) {
+				const fixed = await beta1.page.evaluate(itemActivity);
+				check(`dev (${version}) played as Beta 1: an add-on activity without BlockedItemTarget no longer throws`, fixed.out === 'Crop' && fixed.chart === 'treated', fixed);
+			}
+			await beta1.page.close();
 		}
 	} finally {
 		await browser.close();

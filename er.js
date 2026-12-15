@@ -13,7 +13,7 @@
 	"use strict";
 
 	/** ER's version; the loader always fetches the newest copy, so this is what players run. */
-	const VERSION = "1.23.1";
+	const VERSION = "1.23.2";
 	/** Where the source lives. */
 	const REPO = "https://github.com/Proudkiller0015/extension-repairer";
 
@@ -734,12 +734,20 @@
 				id: "activity-blocked-target",
 				ext: "game",
 				title: "Activity menu breaks on add-on activities that use an item (R135)",
-				why: "R135 lets an activity that needs an item (\"Needs-...\") say which of several stacked items it reaches with a new BlockedItemTarget field. The game's own activities all set it, but when it is missing the game falls back to a value it doesn't know and throws, so one add-on activity of that kind (LSCG's Tie Up, Slap, Splash Face...) breaks the activity list for the zone. ER gives such activities what R134 did: items in a blocked slot are skipped. If the game learns to handle a missing value, ER stands down.",
+				why: "R135 lets an activity that needs an item (\"Needs-...\") say which of several stacked items it reaches with a new BlockedItemTarget field. The game's own activities all set it, but when it is missing the game falls back to a value it doesn't know and throws, so one add-on activity of that kind (LSCG's Tie Up, Slap, Splash Face...) breaks the activity list for the zone. ER gives such activities what R134 did: items in a blocked slot are skipped. If the game learns to handle a missing value (R135 Beta 2 does), ER stands down and leaves the choice to the game.",
 				patients: ["LSCG (item activities)", "any add-on activity that needs an item"],
 			},
 			() => {
 				const resolve = w.ActivityResolveBlockedItemTarget;
-				if (release() < 135 || typeof resolve !== "function" || String(resolve).includes('case "strictBlock"')) return false;
+				if (release() < 135 || !sdk || typeof resolve !== "function" || String(resolve).includes('case "strictBlock"')) return false;
+				// Ask the game itself: R135 Beta 2 falls back to "outerStrict", a value it handles, so a missing field no
+				// longer throws and ER stands down. Beta 1 throws "Unknown activity BlockedItemTarget value".
+				try {
+					sdk.callOriginal("ActivityResolveBlockedItemTarget", [[], { Name: "ERProbe" }, { Appearance: [] }]);
+					return false;
+				} catch (e) {
+					if (!/BlockedItemTarget/.test(String(/** @type {any} */ (e)?.message))) return false;
+				}
 				const KNOWN = new Set(["all", "inner", "outer", "innerFuzzy", "outerFuzzy", "innerStrict", "outerStrict"]);
 				hook("ActivityResolveBlockedItemTarget", 1000, (args, next) => {
 					const [items, activity, C] = args;
