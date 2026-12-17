@@ -13,7 +13,7 @@
 	"use strict";
 
 	/** ER's version; the loader always fetches the newest copy, so this is what players run. */
-	const VERSION = "1.23.2";
+	const VERSION = "1.23.3";
 	/** Where the source lives. */
 	const REPO = "https://github.com/Proudkiller0015/extension-repairer";
 
@@ -720,7 +720,12 @@
 			() => {
 				const draw = w.DrawCharacter;
 				const LINE = "DrawImageEx(Canvas, destCanvas, X + XOffset * Zoom";
-				if (release() < 135 || !sdk || typeof draw !== "function" || !String(draw).includes(LINE)) return false;
+				if (release() < 135 || !sdk || typeof draw !== "function") return false;
+				// Once another add-on hooks DrawCharacter the function is a short wrapper with no source to read (most
+				// players have several that do), so a wrapper is let through: patchFunction only edits the real line
+				// and does nothing when it is not there (Echo's own edit applies, or Echo is not loaded).
+				const text = String(draw);
+				if (!text.includes(LINE) && text.includes("DrawImageEx")) return false;
 				const fix = currentFix;
 				// How far the picture has to move back: Echo's widened pictures are 1000 wide, 250 extra on each side.
 				w.__erEchoCanvasShift = (/** @type {any} */ canvas, /** @type {number} */ heightRatio) => (active(fix) && canvas && canvas.width >= 1000 ? 500 * heightRatio : 0);
@@ -1106,6 +1111,36 @@
 					return next(args);
 				});
 				return "pictures with Echo's @nomap mark or a space before data: load";
+			},
+		);
+
+		treat(
+			{
+				id: "echo-emoticon-icons",
+				selfCheck: true,
+				ext: "Echo",
+				title: "Echo's own expression icons 404 (R135)",
+				why: "Echo gives the Emoticon expression menu extra icons and points them at its own server by watching for buttons whose id starts with dialog-expression-button-grid-Emoticon. R135 builds those buttons without an id, so Echo never sees them and the game asks its own server for the icons (404). ER gives such buttons the id Echo looks for.",
+				patients: ["Echo (Emoticon expression icons)"],
+			},
+			() => {
+				const button = /** @type {any} */ (w).ElementButton;
+				if (release() < 135 || !sdk || typeof button?.Create !== "function") return false;
+				let emoticonIds = 0;
+				// Before Echo's own hook (priority 0), so it sees the id.
+				hook("ElementButton.Create", 100, (args, next) => {
+					try {
+						const image = args[2]?.image;
+						if (args[0] == null && typeof image === "string" && image.startsWith("Icons/Expressions/Emoticon/")) {
+							// Unique each time: the game builds the new buttons before removing the old ones, and a repeated id would hand back the old button.
+							args[0] = `dialog-expression-button-grid-Emoticon-er${++emoticonIds}-` + image.slice(27).replace(/\W+/g, "-");
+						}
+					} catch (e) {
+						// Build the button as asked.
+					}
+					return next(args);
+				});
+				return "Emoticon expression buttons carry the id Echo looks for";
 			},
 		);
 
