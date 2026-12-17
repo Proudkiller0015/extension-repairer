@@ -13,7 +13,7 @@
 	"use strict";
 
 	/** ER's version; the loader always fetches the newest copy, so this is what players run. */
-	const VERSION = "1.23.3";
+	const VERSION = "1.23.4";
 	/** Where the source lives. */
 	const REPO = "https://github.com/Proudkiller0015/extension-repairer";
 
@@ -1141,6 +1141,36 @@
 					return next(args);
 				});
 				return "Emoticon expression buttons carry the id Echo looks for";
+			},
+		);
+
+		treat(
+			{
+				id: "item-property-nullish",
+				selfCheck: true,
+				ext: "game",
+				title: "Add-ons that clear an item's Property crash (R135)",
+				why: "On R134 an add-on could set an item's Property to nothing (or delete it) and the item simply had no extra settings. R135 guards every worn item and throws an error instead, so for example BCAR's ear wiggle and tail wag crash when no ear or tail settings were saved. ER turns 'nothing' into an empty Property, which is what R134 did in effect. Color, Difficulty and Asset keep the game's guard.",
+				patients: ["BCAR (ear wiggle, tail wag)", "any add-on that clears item.Property"],
+			},
+			() => {
+				const handler = /** @type {any} */ (w).AppearanceItem?._proxyHandler;
+				if (release() < 135 || !handler || typeof handler.set !== "function") return false;
+				const fix = currentFix;
+				const set = handler.set;
+				const remove = handler.deleteProperty;
+				// The game reads these handler methods on every assignment, so items already worn are covered too.
+				handler.set = function (/** @type {any} */ target, /** @type {any} */ name, /** @type {any} */ value, /** @type {any} */ receiver) {
+					if (value == null && name === "Property" && active(fix)) value = {};
+					return set.call(this, target, name, value, receiver);
+				};
+				if (typeof remove === "function") {
+					handler.deleteProperty = function (/** @type {any} */ target, /** @type {any} */ name) {
+						if (name === "Property" && active(fix)) return Reflect.set(target, name, {});
+						return remove.call(this, target, name);
+					};
+				}
+				return "an item's Property cleared by an add-on becomes empty instead of an error";
 			},
 		);
 
