@@ -5,6 +5,7 @@ const puppeteer = require(process.env.PUPPETEER || 'puppeteer-core');
 
 const BUILDS = {
 	live: 'https://www.bondageprojects.elementfx.com/R134/BondageClub/',
+	r135: 'https://www.bondageprojects.elementfx.com/R135/BondageClub/',
 	// The game's public dev build (R135Alpha1 on 30 Nov 2026, R135Beta2 since 13 Dec 2026).
 	dev: 'https://bondageprojects.elementfx.com/dev/',
 };
@@ -104,6 +105,69 @@ const removedExpression = () => {
 	Player.IsPlayer = isPlayer;
 	window.CharacterSetFacialExpression = real;
 	window.bceAnimationEngineEnabled = engine;
+	return out;
+};
+
+/** Makes three game functions fail on demand, for one harmless marked item or character. Runs before ER starts. */
+const armFaults = () => {
+	window.__fault = {};
+	const wrap = (name, hit) => {
+		const real = window[name];
+		window[name] = function (...args) {
+			if (hit(args)) throw new Error('test fault');
+			return real.apply(this, args);
+		};
+	};
+	wrap('ServerBundledItemToAppearanceItem', (a) => __fault.read && a[1]?.Name === 'BarStool');
+	wrap('ValidationResolveAppearanceDiff', (a) => __fault.check && a[0] === 'ItemDevices');
+	// ModSDK rebuilds this one from its source (ER patches it), so it may only use globals.
+	window.__realDraw = window.DrawCharacter;
+	window.DrawCharacter = function (...args) {
+		if (window.__fault.draw && args[0]?.MemberNumber === 2002) {
+			MainCanvas.globalAlpha = 0.2;
+			throw new Error('test fault');
+		}
+		return window.__realDraw.apply(this, args);
+	};
+};
+
+/** One failing item or character is skipped; everything else loads and draws, and healthy outfits are untouched. */
+const brokenItems = () => {
+	const names = (C) => C.Appearance.map((i) => `${i.Asset.Group.Name}/${i.Asset.Name}`).sort();
+	const attempt = (f) => { try { return f(); } catch (e) { return `throws: ${e.message}`; } };
+	const sent = [];
+	const realUpdate = window.ChatRoomCharacterUpdate;
+	window.ChatRoomCharacterUpdate = (C) => sent.push(C.MemberNumber);
+	const warnings = [];
+	const realWarn = console.warn;
+	console.warn = (...a) => warnings.push(String(a[0]));
+	Player.MemberNumber = 1001;
+	CharacterAppearanceSetDefault(Player);
+	const other = CharacterLoadOnline({ ID: 'faulty', Name: 'Other', Nickname: 'Other', MemberNumber: 2002, AssetFamily: 'Female3DCG', Appearance: ServerAppearanceBundle(Player.Appearance), Title: '', Ownership: null, Lovership: [], ItemPermission: 1, BlockItems: [], LimitedItems: [], FavoriteItems: [], WhiteList: [], BlackList: [], OnlineSharedSettings: {}, ArousalSettings: {}, Game: {}, Inventory: [] }, 2002);
+	InventoryWear(Player, 'BarStool', 'ItemDevices');
+	InventoryWear(Player, 'Crop', 'ItemHandheld');
+	const bundle = ServerAppearanceBundle(Player.Appearance);
+	const load = () => attempt(() => { ServerAppearanceLoadFromBundle(other, 'Female3DCG', bundle, 2002); return names(other); });
+	const out = { wanted: names(Player), healthy: load() };
+	out.same = JSON.stringify(ServerAppearanceBundle(other.Appearance)) === JSON.stringify(bundle);
+	ServerAppearanceLoadFromBundle(other, 'Female3DCG', [], 2002);
+	__fault = { read: true };
+	out.read = load();
+	__fault = {};
+	ServerAppearanceLoadFromBundle(other, 'Female3DCG', [], 2002);
+	__fault = { check: true };
+	out.checked = load();
+	__fault = { draw: true };
+	MainCanvas.globalAlpha = 1;
+	out.draw = attempt(() => { for (let i = 0; i < 5; i++) DrawCharacter(other, 0, 0, 1); return 'ok'; });
+	out.alpha = MainCanvas.globalAlpha;
+	MainCanvas.globalAlpha = 1;
+	__fault = {};
+	out.drawOthers = attempt(() => { DrawCharacter(Player, 0, 0, 1); return 'ok'; });
+	out.sent = sent.length;
+	out.warnings = warnings.filter((x) => x.startsWith('[ER]'));
+	console.warn = realWarn;
+	window.ChatRoomCharacterUpdate = realUpdate;
 	return out;
 };
 
@@ -495,6 +559,22 @@ const removedExpression = () => {
 			await page.close();
 		}
 		// The dev build. It can go away or move on to another release: then this part is skipped, and says so.
+		// R135, live since 17 Dec 2026: one failing item or character must not take the rest down.
+		{
+			const { page, errors } = await open(browser, BUILDS.r135, armFaults);
+			const version = await page.evaluate(() => GameVersion);
+			const r = await page.evaluate(brokenItems);
+			const without = (name) => r.wanted.filter((n) => !n.endsWith('/' + name));
+			const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+			check(`${version}: a healthy outfit loads unchanged`, eq(r.healthy, r.wanted) && r.same, r);
+			check(`${version}: an item that can't be read is skipped, the rest loads`, eq(r.read, without('BarStool')), r.read);
+			check(`${version}: an item that can't be checked is skipped, the rest loads`, eq(r.checked, without('BarStool')), r.checked);
+			check(`${version}: a character that can't be drawn is skipped, the canvas is reset, others draw`, r.draw === 'ok' && r.alpha === 1 && r.drawOthers === 'ok', r);
+			check(`${version}: no outfit is sent back to the server`, r.sent === 0, r.sent);
+			check(`${version}: each problem is reported once`, r.warnings.length === 3, r.warnings);
+			check(`${version}: no page errors`, errors.length === 0, errors);
+			await page.close();
+		}
 		const devUp = await fetch(BUILDS.dev).then((r) => r.ok, () => false);
 		if (!devUp) {
 			console.log(`SKIP dev build: ${BUILDS.dev} is not there`);

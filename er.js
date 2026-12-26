@@ -13,7 +13,7 @@
 	"use strict";
 
 	/** ER's version; the loader always fetches the newest copy, so this is what players run. */
-	const VERSION = "1.23.4";
+	const VERSION = "1.24.0";
 	/** Where the source lives. */
 	const REPO = "https://github.com/Proudkiller0015/extension-repairer";
 
@@ -1238,6 +1238,68 @@
 				];
 				if (!hooked.some(Boolean)) return false;
 				return "an item with no Property gets an empty one before it is drawn";
+			},
+		);
+
+		treat(
+			{
+				id: "broken-items",
+				selfCheck: true,
+				ext: "game",
+				title: "One broken item could stop the game",
+				why: "The game loads and draws everyone's items in one go. If a single item can't be read (an add-on or script saved it wrong), the error stops the whole step: nobody's outfit updates, or the room stops drawing. ER skips only the item that fails, or the one character that can't be drawn, and leaves the rest alone. The error is still written to the console, once.",
+				patients: ["any item an add-on or script saved wrong"],
+			},
+			() => {
+				/** @type {Set<string>} */
+				const warned = new Set();
+				/** @param {string} what @param {unknown} e */
+				const warn = (what, e) => {
+					const key = `${what}: ${String((/** @type {any} */ (e))?.message ?? e)}`;
+					if (warned.has(key) || warned.size >= 50) return;
+					warned.add(key);
+					console.warn(`[ER] ${what}, so ER skipped it:`, e);
+				};
+				/** Names come from other players: always short text. @param {unknown} v */
+				const text = (v) => (typeof v === "string" ? v.slice(0, 60) : "?");
+				const hooked = [
+					// The game already drops an item it gets null for.
+					hook("ServerBundledItemToAppearanceItem", 100000, (args, next) => {
+						try {
+							return next(args);
+						} catch (e) {
+							warn(`the item ${text(args[1]?.Group)}/${text(args[1]?.Name)} could not be read`, e);
+							return null;
+						}
+					}),
+					// Keeps what was worn before. Counted as valid on purpose: "invalid" makes the game send the outfit
+					// again, and an item that fails every time would do that without end.
+					hook("ValidationResolveAppearanceDiff", 100000, (args, next) => {
+						try {
+							return next(args);
+						} catch (e) {
+							warn(`the change to ${text(args[0])} could not be checked`, e);
+							return { item: args[1] ?? null, valid: true };
+						}
+					}),
+					hook("DrawCharacter", 100000, (args, next) => {
+						try {
+							return next(args);
+						} catch (e) {
+							warn(`the character ${text(args[0]?.Name)} (${Number(args[0]?.MemberNumber) || "?"}) could not be drawn`, e);
+							// Whatever the half-finished drawing left switched on must not show on the rest of the screen.
+							const drawn = args[4]?.destCanvas ?? args[5] ?? game(() => MainCanvas);
+							if (drawn) {
+								drawn.globalAlpha = 1;
+								drawn.filter = "none";
+								drawn.globalCompositeOperation = "source-over";
+							}
+							return undefined;
+						}
+					}),
+				];
+				if (!hooked.some(Boolean)) return false;
+				return "an item or character that fails is skipped on its own";
 			},
 		);
 
