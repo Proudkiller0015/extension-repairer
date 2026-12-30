@@ -337,6 +337,23 @@ const brokenItems = () => {
 				return { item: asset.Group.Name + '/' + asset.Name, again, kept: item.Property.AllowActivity };
 			});
 			check('an item whose option names an unknown activity stops counting as changed (Echo batons)', rules.again.every((x) => !x) && rules.kept?.[0] === 'ERTestNoSuchActivity', rules);
+			const beads = await page.evaluate(() => {
+				// Echo's large beads: an option sets a number the game's own list ends before; one no option names stays invalid.
+				const C = CharacterLoadNPC('NPC_ERBeads');
+				CharacterAppearanceSetDefault(C);
+				const asset = Asset.find((a) => a.Name === 'AnalBeads2' && a.Group.Name === 'ItemButt');
+				InventoryWear(C, asset.Name, asset.Group.Name);
+				const item = InventoryGet(C, asset.Group.Name);
+				const check = (n) => ItemPropertiesValidate({ ...item.Property, InsertedBeads: n }, asset, { C, ignoreErrors: ['TypeRecord'] }).status;
+				const before = check(7);
+				const option = ExtendedItemGatherOptions(item)[0];
+				option.Property = { ...option.Property, InsertedBeads: 7 };
+				item.Property = { ...item.Property, InsertedBeads: 7 };
+				ExtendedItemInit(C, item, false, false);
+				const again = [1, 2, 3].map(() => ExtendedItemInit(C, item, false, false));
+				return { before, after: check(7), other: check(12), again, kept: item.Property.InsertedBeads };
+			});
+			check('an item whose option sets a number the game does not know keeps it (Echo large beads)', beads.before !== 'ok' && beads.after === 'ok' && beads.other !== 'ok' && beads.again.every((x) => !x) && beads.kept === 7, beads);
 			const arousal = await page.evaluate(() => {
 				// WCE's Alternate arousal: an activity raises its enjoyment multiplier; the decay tick must set it back to 1.
 				const before = { flag: Player.BCEArousal, enjoyment: Player.BCEEnjoyment, settings: JSON.stringify(Player.ArousalSettings) };

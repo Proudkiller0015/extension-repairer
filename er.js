@@ -13,7 +13,7 @@
 	"use strict";
 
 	/** ER's version; the loader always fetches the newest copy, so this is what players run. */
-	const VERSION = "1.24.0";
+	const VERSION = "1.24.1";
 	/** Where the source lives. */
 	const REPO = "https://github.com/Proudkiller0015/extension-repairer";
 
@@ -884,7 +884,7 @@
 				selfCheck: true,
 				ext: "Echo",
 				title: "Some add-on items counted as changed every time they loaded (lag, resends)",
-				why: "R134 checks an item's settings against its rules on every load and strips names it does not know; the item's option then puts them straight back, so the item counts as changed every time and is sent to the room again. Echo's batons (R18Baton, 警棍) allow an activity the game does not have (PenetrateItem), so wearing one kept resending the outfit. ER accepts the names an add-on item's own options declare.",
+				why: "R134 checks an item's settings against its rules on every load and strips names it does not know; the item's option then puts them straight back, so the item counts as changed every time and is sent to the room again. Echo's batons (R18Baton, 警棍) allow an activity the game does not have (PenetrateItem), so wearing one kept resending the outfit. The same goes for a single value: Echo's Large Anal Beads (大号拉珠) have 9 settings, the game knows bead counts up to 5. ER accepts the names and values an add-on item's own options declare.",
 				patients: ["Echo", "any add-on item whose options name activities, effects... the game does not have"],
 			},
 			() => {
@@ -902,8 +902,10 @@
 					for (const key of Object.keys(check.errorDescriptions || {})) {
 						const rules = game(() => PropertyData?.[key]);
 						const known = rules && rules.metaData && rules.metaData.valueSet;
-						// Only lists of names (activities, effects...): the item declares them, so they are legal on it.
-						if (known instanceof Set && Array.isArray(props[key])) for (const v of props[key]) if (typeof v === "string") known.add(v);
+						// Lists of names (activities, effects...) and single values (a bead count): the item declares them, so they are legal on it.
+						if (!(known instanceof Set)) continue;
+						const values = Array.isArray(props[key]) ? props[key].filter((/** @type {any} */ v) => typeof v === "string") : [props[key]].filter((v) => typeof v === "string" || typeof v === "number");
+						for (const v of values) known.add(v);
 					}
 				};
 				hook("ExtendedItemInit", 1001, (args, next) => {
